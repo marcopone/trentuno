@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>31 Napoletano Online</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f3d2e; color: #f4f7f5; margin: 0; padding: 16px; }
+    .box { max-width: 760px; margin: 0 auto; background: rgba(0,0,0,0.28); border-radius: 12px; padding: 16px; }
+    input, button { padding: 10px 12px; border-radius: 8px; border: 0; font-size: 15px; }
+    button { background: #e6b84c; color: #15221c; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; align-items: center; }
+    .cards { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+    .card { background: #f8f3e3; color: #1b1b1b; border-radius: 10px; padding: 12px; min-width: 78px; text-align: center; font-weight: 700; box-shadow: 0 3px 8px rgba(0,0,0,0.35); }
+    .card.red { color: #a61c1c; }
+    .pill { background: rgba(255,255,255,0.14); padding: 6px 10px; border-radius: 999px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>31 — Carte Napoletane</h2>
+
+    <div id="lobbyAuth">
+      <div class="row">
+        <input id="nameInput" placeholder="Il tuo nome" value="Giocatore" />
+      </div>
+      <div class="row">
+        <button id="createBtn">Crea partita</button>
+        <input id="codeInput" placeholder="Codice stanza" maxlength="5" style="text-transform:uppercase;width:130px" />
+        <button id="joinBtn">Entra</button>
+      </div>
+    </div>
+
+    <div id="gameView" style="display:none">
+      <div class="row">
+        <span class="pill" id="roomCodePill"></span>
+        <span class="pill" id="phasePill"></span>
+        <span class="pill" id="eventPill"></span>
+      </div>
+
+      <div id="hostControls" style="display:none" class="row">
+        <label>Vite: <input id="livesInput" type="number" min="1" max="10" value="3" style="width:64px" /></label>
+        <label>Bot: <input id="botsInput" type="number" min="0" max="5" value="2" style="width:64px" /></label>
+        <button id="saveSettingsBtn">Applica</button>
+        <button id="startBtn">Avvia partita</button>
+        <button id="nextRoundBtn" style="display:none">Nuova mano</button>
+      </div>
+
+      <div id="playersRow" class="row"></div>
+
+      <div class="row">
+        <button id="drawDeckBtn">Pesca mazzo (<span id="deckCount">0</span>)</button>
+        <button id="drawDiscardBtn">Pesca scarto</button>
+        <button id="knockBtn">Bussa</button>
+        <button id="call31Btn">Chiama 31</button>
+      </div>
+
+      <div>
+        <strong>Scarto in cima:</strong>
+        <div id="discardSlot" class="cards"></div>
+      </div>
+
+      <div>
+        <strong>Le tue carte (clicca per scartare dopo aver pescato):</strong>
+        <div id="handSlot" class="cards"></div>
+      </div>
+
+      <div id="drawnBox" style="display:none">
+        <strong>Carta appena pescata:</strong>
+        <div id="drawnSlot" class="cards"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let state = null;
+
+    const el = (id) => document.getElementById(id);
+    const cardHtml = (c) => `<div class="card ${c.suit === "Denari" || c.suit === "Coppe" ? "red" : ""}">${c.label}<br><small>${c.suit}</small></div>`;
+
+    el("createBtn").onclick = () => socket.emit("room:create", { name: el("nameInput").value, lives: 3, botCount: 2 });
+    el("joinBtn").onclick = () => socket.emit("room:join", { code: el("codeInput").value, name: el("nameInput").value });
+    el("saveSettingsBtn").onclick = () => socket.emit("room:settings", { lives: el("livesInput").value, botCount: el("botsInput").value });
+    el("startBtn").onclick = () => socket.emit("game:start");
+    el("nextRoundBtn").onclick = () => socket.emit("game:next_round");
+    el("knockBtn").onclick = () => socket.emit("turn:knock");
+    el("drawDeckBtn").onclick = () => socket.emit("turn:draw", { source: "deck" });
+    el("drawDiscardBtn").onclick = () => socket.emit("turn:draw", { source: "discard" });
+    el("call31Btn").onclick = () => socket.emit("turn:call31");
+
+    socket.on("error:msg", (m) => alert(m));
+    socket.on("room:state", (s) => {
+      state = s;
+      el("lobbyAuth").style.display = "none";
+      el("gameView").style.display = "block";
+      el("roomCodePill").textContent = "Stanza: " + s.code;
+      el("phasePill").textContent = "Stato: " + s.phase;
+      el("eventPill").textContent = s.lastEvent || "";
+      el("deckCount").textContent = s.deckCount;
+
+      const isHost = s.hostId === s.yourId;
+      el("hostControls").style.display = isHost ? "flex" : "none";
+      el("nextRoundBtn").style.display = s.phase === "round_over" ? "inline-block" : "none";
+
+      const currentPlayer = s.players[s.turnIndex];
+      const isMyTurn = s.phase === "playing" && currentPlayer && currentPlayer.id === s.yourId;
+      const hasDrawn = Boolean(s.drawnCard);
+
+      el("drawDeckBtn").disabled = !isMyTurn || hasDrawn;
+      el("drawDiscardBtn").disabled = !isMyTurn || hasDrawn || !s.discardTop;
+      el("knockBtn").disabled = !isMyTurn || hasDrawn || Boolean(s.knockerId);
+      el("call31Btn").disabled = !isMyTurn;
+
+      el("playersRow").innerHTML = s.players.map((p, idx) =>
+        `<span class="pill">${idx === s.turnIndex && s.phase === "playing" ? "▶ " : ""}${p.name}${p.isBot ? " (bot)" : ""} — ♥ ${p.lives}${p.eliminated ? " (fuori)" : ""}</span>`
+      ).join("");
+
+      el("discardSlot").innerHTML = s.discardTop ? cardHtml(s.discardTop) : "<span class='pill'>Vuoto</span>";
+      el("handSlot").innerHTML = (s.yourHand || []).map((c, idx) =>
+        `<div onclick="${isMyTurn && hasDrawn ? `socket.emit('turn:discard',{index:${idx}})` : ""}">${cardHtml(c)}</div>`
+      ).join("");
+
+      if (s.drawnCard) {
+        el("drawnBox").style.display = "block";
+        el("drawnSlot").innerHTML = `<div onclick="socket.emit('turn:discard',{index:'drawn'})">${cardHtml(s.drawnCard)}</div>`;
+      } else {
+        el("drawnBox").style.display = "none";
+      }
+    });
+  </script>
+</body>
+</html>
